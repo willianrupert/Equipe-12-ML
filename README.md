@@ -30,6 +30,7 @@ src/avaliacao.py           AUC por fold e comparação pareada entre configuraç
 src/features_aplicacao.py  features e pré-processador do modelo de aplicação (KAN-5)
 src/modelo_aplicacao.py    modelos, calibração e scores do modelo de aplicação (KAN-6)
 src/features_comportamentais.py  features do histórico de pedidos, na versão escolhida no notebook 04 (KAN-7)
+src/explicacao.py          SHAP dos dois modelos, motivos ao cliente e testes internos (explicabilidade)
 ```
 
 ## Etapas (Jira: projeto KAN)
@@ -42,6 +43,7 @@ src/features_comportamentais.py  features do histórico de pedidos, na versão e
 | Modelo de aplicação | KAN-6 | `notebooks/05_modelo_aplicacao.ipynb`, `src/modelo_aplicacao.py` | em revisão |
 | Agregações do histórico de pedidos | KAN-7 | `notebooks/04_features_comportamentais.ipynb`, `src/features_comportamentais.py` | em revisão |
 | Modelo comportamental | KAN-8 | — | a fazer |
+| Explicabilidade (SHAP e motivos de recusa) | — | `notebooks/07_explicabilidade.ipynb`, `src/explicacao.py` | em revisão |
 | Política de crédito e discussão | KAN-9 | — | a fazer |
 | Relatório (até 8 páginas, template Overleaf) | KAN-10 | — | a fazer |
 | Slides (15 min, modelo CIn) | KAN-11 | — | a fazer |
@@ -78,6 +80,7 @@ Nos notebooks, os dados limpos vêm de `src.dados.carregar_dados_limpos()`. Eles
 - **Comparação de modelos** (`src/avaliacao.py`): as configurações são comparadas nos mesmos folds, com o ganho pareado de AUC e o erro padrão corrigido de Nadeau e Bengio (os folds repetidos não são independentes).
 - **Modelo de aplicação** (`src/modelo_aplicacao.py`, KAN-6): XGBoost com os parâmetros de `PARAMS_FINAIS` e calibração sigmoide, em `modelo_final()`. Foi escolhido contra árvore de decisão, regressão logística, Random Forest e LightGBM (notebook 05, seção 5). AUC de 0,777 na validação cruzada e 0,798 no teste.
 - **Scores do modelo de aplicação:** `data/processed/scores_aplicacao.csv` (não versionado), lido com `modelo_aplicacao.carregar_scores()`. Uma probabilidade calibrada por cliente: fora da amostra no treino (média das 5 repetições dos folds) e do modelo final no teste. As validações cruzadas do notebook 05 ficam em cache em `data/processed/cache_kan6/`; apague a pasta se mudar as features ou o pré-processador.
+- **Explicabilidade** (`src/explicacao.py`, notebook 07): SHAP em todas as features dos dois modelos finais, para a explicação interna. A mensagem ao cliente usa só os grupos comunicáveis de `explicacao.CATALOGO` (acionável, muda com o tempo, explicável sem recomendação); os internos (segmento, CNAE, origem, região, ritmo de compra) pesam no score, mas nunca viram motivo. O contrafactual e a sensibilidade à região são só para avaliação interna. O corte de recusa é um só para os dois modelos (0,285): o do índice de Youden (`avaliacao.corte_youden`, máximo de TPR − FPR na ROC), calculado na base toda do treino, com cada cliente pontuado pelo modelo que o avalia.
 
 ## Como contribuir
 

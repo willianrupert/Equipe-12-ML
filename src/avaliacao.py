@@ -17,7 +17,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 from sklearn.base import clone
-from sklearn.metrics import roc_auc_score
+from sklearn.metrics import roc_auc_score, roc_curve
 from sklearn.model_selection import cross_validate
 
 
@@ -60,3 +60,40 @@ def auc_por_fold_e_grupo(modelo, X, y, folds: list[tuple], grupos: pd.Series) ->
             linha[g] = roc_auc_score(y_val[g_val == g], score[g_val == g])
         linhas.append(linha)
     return pd.DataFrame(linhas)
+
+
+def corte_youden(y, score) -> float:
+    """Corte de recusa pelo índice de Youden: o ponto da curva ROC que maximiza TPR − FPR.
+
+    TPR = inadimplentes recusados / inadimplentes; FPR = adimplentes recusados / adimplentes. Recusa quem tem
+    score >= corte. A usar com scores fora da amostra do treino, nunca do teste.
+    O Youden pesa igualmente as duas taxas: equivale a supor que aprovar um inadimplente custa
+    (adimplentes / inadimplentes) vezes o que se perde recusando um adimplente.
+    """
+    fpr, tpr, cortes = roc_curve(np.asarray(y), np.asarray(score))
+    return float(cortes[int(np.argmax(tpr - fpr))])
+
+
+def metricas_decisao(y, score, corte: float) -> dict:
+    """Métricas da decisão recusa (score >= corte) / aprova, com inadimplente = classe positiva.
+
+    precisão: dos recusados, quantos não pagaram; recall: dos que não pagaram, quantos foram recusados;
+    especificidade: dos que pagaram, quantos foram aprovados; calote nos aprovados: inadimplência
+    da carteira aprovada (sem modelo, aprovando todos, seria a taxa da base).
+    """
+    y, recusa = np.asarray(y), np.asarray(score) >= corte
+    tp, fp = int((recusa & (y == 1)).sum()), int((recusa & (y == 0)).sum())
+    fn, tn = int((~recusa & (y == 1)).sum()), int((~recusa & (y == 0)).sum())
+    precisao = tp / (tp + fp) if tp + fp else 0.0
+    recall = tp / (tp + fn) if tp + fn else 0.0
+    return {
+        "corte": corte,
+        "precisão": precisao,
+        "recall": recall,
+        "especificidade": tn / (tn + fp) if tn + fp else 0.0,
+        "F1": 2 * precisao * recall / (precisao + recall) if precisao + recall else 0.0,
+        "acurácia": (tp + tn) / len(y),
+        "% aprovados": 1 - recusa.mean(),
+        "calote nos aprovados": fn / (fn + tn) if fn + tn else 0.0,
+    }
+
