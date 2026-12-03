@@ -1,0 +1,894 @@
+%% Baseado no template da disciplina (bare_conf.tex, IEEEtran).
+
+\documentclass[conference]{IEEEtran}
+
+% Pacotes do template
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{amsmath}
+
+% Pacotes acrescentados: português, tabelas e citações
+\usepackage[T1]{fontenc}
+\usepackage[brazilian]{babel}
+\usepackage{booktabs}
+\usepackage{cite}
+
+\renewcommand\refname{Referências}
+
+% Figuras na raiz do projeto do Overleaf. Se uma figura ainda
+% não foi enviada, aparece uma caixa no lugar dela em vez de dar erro.
+\let\includegraphicsoriginal\includegraphics
+\renewcommand{\includegraphics}[2][]{%
+  \IfFileExists{#2}{\includegraphicsoriginal[#1]{#2}}%
+  {\fbox{\parbox[c][3cm][c]{0.9\columnwidth}{\centering\small
+  Figura ausente: \texttt{\detokenize{#2}}}}}}
+
+
+\begin{document}
+
+\title{Previsão de Inadimplência de Varejistas da Praso\\
+com Modelos de Aplicação e Comportamental}
+
+\author{\IEEEauthorblockN{Luiz Miguel Freitas da Silva}
+\IEEEauthorblockA{\textit{Centro de Informática - UFPE} \\
+Recife, Brasil \\
+lmfs3@cin.ufpe.br}
+\and
+\IEEEauthorblockN{Mirella Laura Fontinelle Martins}
+\IEEEauthorblockA{\textit{Centro de Informática - UFPE} \\
+Recife, Brasil \\
+mlfm@cin.ufpe.br}
+\and
+\IEEEauthorblockN{Severino João da Cruz Júnior}
+\IEEEauthorblockA{\textit{Centro de Informática - UFPE} \\
+Recife, Brasil \\
+sjcj2@cin.ufpe.br}
+\and
+\IEEEauthorblockN{Willian Neves Rupert Jones}
+\IEEEauthorblockA{\textit{Centro de Informática - UFPE} \\
+Recife, Brasil \\
+wnrj@cin.ufpe.br}
+}
+
+\maketitle
+
+\begin{abstract}
+Empresas que vendem a prazo para pequenos varejistas precisam decidir, no
+momento do pedido, a quem conceder crédito. Na Praso, essa decisão é
+automática e tomada no cadastro, quando se sabe pouco sobre o cliente, e o
+risco de errar é alto: 31,3\% dos 3.000 clientes da base ficaram
+inadimplentes. Mostramos que, no
+cadastro, o risco vem da combinação de três fontes: maturidade da empresa,
+histórico na Serasa e tipo de negócio. Combinadas num XGBoost calibrado com
+10 variáveis, escolhidas por ablação, elas ordenam os clientes com ROC-AUC
+de 0,777 na validação cruzada e 0,798 no teste, e os demais algoritmos ficam
+a menos de 0,02 dele, o que indica que o limite está nos dados, e não no
+algoritmo. Para os clientes recorrentes, um modelo comportamental que
+acrescenta o histórico de atrasos eleva o AUC de 0,691 para 0,766 nos
+mesmos clientes e corrige o nível do risco, que o modelo de cadastro
+superestima; no teste, com só 28 inadimplentes recorrentes, o ganho vai na
+mesma direção, mas não é estatisticamente conclusivo. Por fim, explicações
+por SHAP mostram que os dois modelos seguem a análise exploratória e
+permitem dar a todo cliente recusado ao menos um motivo que pode ser
+comunicado. Com esses scores, a Praso pode adotar uma política de crédito
+em faixas de risco, em que o score comportamental substitui o de aplicação
+e o limite cresce com o bom comportamento. Mais amplamente, o trabalho
+mostra que, em crédito para pequenos negócios, o que limita o desempenho é
+a informação disponível, como datas e o histórico completo de pagamentos, e
+não a escolha do algoritmo.
+\end{abstract}
+
+\IEEEpeerreviewmaketitle
+
+% =====================================================================
+\section{Introdução}
+% =====================================================================
+
+Uma das principais dores do pequeno varejista é o ciclo de caixa, o tempo
+que o dinheiro fica preso entre comprar e receber, calculado como
+$(\text{PME} + \text{PMR}) - \text{PMP}$: prazos médios de estocagem, de
+recebimento e de pagamento aos fornecedores. A maioria dos varejistas
+compra à vista em atacados ou na CEASA, com PMP igual a zero. Os
+fornecedores que oferecem prazo levam de 2 a 14 dias para avaliar o crédito
+e exigem volume mínimo de compra, o que aumenta o PME. A Praso vende sem
+volume mínimo e com prazo para pagar. Cada pedido aprovado é, portanto, um
+crédito: a mercadoria é entregue antes de ser paga, e o cliente pode não
+pagar. Diferentemente dos fornecedores tradicionais, a Praso avalia esse
+risco na hora do cadastro, a partir do CNPJ. Para decidir na hora, a
+avaliação precisa ser automática e usar apenas o que já se sabe sobre o
+cliente naquele momento.
+
+O que se sabe muda ao longo da relação. No cadastro, a empresa conhece
+apenas dados da empresa cliente (idade do CNPJ, capital social, atividade
+econômica), consultas a birôs de crédito e presença em plataformas
+digitais. Depois que o cliente começa a comprar, o histórico de pedidos
+(valores e atrasos) passa a informar também. A literatura de crédito separa
+esses dois momentos em \emph{application scoring} e \emph{behavioural
+scoring}~\cite{thomas2017}. Seguindo essa divisão, e o pedido da Praso,
+construímos dois modelos:
+\begin{itemize}
+  \item \textbf{modelo de aplicação}, só com dados do cadastro, para avaliar
+  clientes novos;
+  \item \textbf{modelo comportamental}, que acrescenta o histórico de
+  pedidos, para avaliar clientes recorrentes.
+\end{itemize}
+
+A métrica principal é o ROC-AUC: a probabilidade de que um inadimplente
+sorteado receba score maior que um adimplente sorteado. Ela mede a
+capacidade de \emph{ordenar} os clientes por risco, não depende de um corte
+e não é afetada pelo desbalanceamento das classes. Como a política de
+crédito usa o score também como \emph{nível} de risco, avaliamos à parte a
+calibração: se o score médio de um grupo acompanha a inadimplência observada
+nele.
+
+A base tem duas restrições que moldam todo o trabalho: não há nenhuma data
+de cadastro nem de observação da inadimplência, e o histórico de pedidos se
+limita aos três pedidos mais recentes de cada cliente. Com isso em mente,
+o trabalho sustenta três afirmações:
+\begin{enumerate}
+  \item \textbf{No cadastro, o risco vem da combinação de três fontes}:
+  maturidade da empresa, histórico na Serasa e tipo de negócio. Nenhuma
+  variável resolve sozinha, mas, combinadas, elas levam o AUC de 0,631 (só a
+  idade do CNPJ) para 0,777 na validação cruzada e 0,798 no teste. Modelos
+  de árvore e a regressão logística chegam perto do mesmo teto, o que está de
+  acordo com estudos comparativos em crédito e em dados
+  tabulares~\cite{lessmann2015,grinsztajn2022} e indica que o limite está
+  nos dados (Seções~\ref{sec:eda}, \ref{sec:modelagem} e~\ref{sec:resultados}).
+  \item \textbf{Para os clientes recorrentes, o atraso nos pagamentos é o
+  sinal que falta ao cadastro.} Nos mesmos clientes e folds, o modelo
+  comportamental eleva o AUC de 0,691 para 0,766 (2,0 erros padrão) e acerta
+  o nível do risco, que o modelo de aplicação superestima. O teste aponta na
+  mesma direção, mas é pequeno demais para confirmar o ganho
+  (Seção~\ref{sec:resultados}).
+  \item \textbf{Os scores sustentam uma política de crédito em faixas de
+  risco}, em que o score comportamental substitui o de aplicação quando o
+  cliente acumula histórico e o limite acompanha o comportamento. A escolha
+  dos cortes é uma decisão de negócio entre prejuízo e aquisição de
+  clientes, e não do modelo (Seção~\ref{sec:discussao}).
+\end{enumerate}
+
+% =====================================================================
+\section{Análise de Dados e Feature Engineering}\label{sec:eda}
+% =====================================================================
+
+\subsection{Análise Exploratória dos Dados}
+
+\subsubsection{Análise Exploratória Estrutural}
+A base tem duas tabelas fornecidas pela Praso sob termo de
+confidencialidade, por isso apresentamos apenas agregados. A tabela de
+clientes tem 3.000 linhas e 19 colunas, uma por cliente, todos do Ceará (36
+municípios). O alvo é binário: 940 clientes (31,3\%) ficaram inadimplentes,
+um desbalanceamento moderado. A tabela de pedidos tem 1.977 pedidos de 664
+clientes (22\% da base), entregues entre abril de 2022 e abril de 2026, 77\%
+deles em 2023. Os demais 78\% são clientes novos, cujo histórico de pedidos não foi
+disponibilizado. Muitas variáveis vêm em faixas,
+inclusive o capital social, a idade do CNPJ e o valor e o atraso dos
+pedidos. Não há linhas nem chaves duplicadas, nem valores fora do formato
+esperado.
+
+Dois pontos estruturais limitam o trabalho. Primeiro, a base não tem nenhuma
+data de cadastro nem de observação da inadimplência. Segundo, cada cliente
+tem no máximo 3 pedidos (651 dos 664 têm exatamente 3), o que indica um
+recorte do histórico, e não o histórico completo.
+
+\subsubsection{Análise de Valores Faltantes e \textit{Outliers}}
+A lista de credores da Serasa é nula em 82\% dos clientes, o que em geral
+significa ``sem credores''. Porém, 97 clientes têm negativação e nenhum
+credor listado, e para eles o nulo pode ser informação faltando. A nota do
+Google Maps existe para só 34 clientes, e a indicação de website é nula
+exatamente para quem não está no Maps, o que a torna uma cópia da presença
+na plataforma. Negativações e protestos têm cauda longa (máximos de 141 e
+79), mas os valores altos são plausíveis.
+
+\subsubsection{Análise Univariada} \label{subsec:analise-univariada}
+A idade do CNPJ é a variável mais forte: a taxa de inadimplência cai de 57\%
+nas empresas mais novas para 6\% nas mais antigas, com degraus por volta de
+1.600 e 5.000 dias. Mesmo assim, sozinha ela tem AUC de apenas 0,639, usando
+como score a taxa de inadimplência da sua faixa, estimada em outros folds da
+base inteira. Nas seções seguintes, a referência ``só idade'' é uma Random
+Forest base treinada só com essa variável, com AUC de 0,631 na validação
+cruzada do treino e de 0,659 no teste. As diferenças vêm do método e da
+amostra, e não de mudanças no sinal. Na Serasa, o número de credores leva a taxa de 28\% a 72\%, e ter o
+sócio negativado, de 22\% para 42\%. Empresário individual inadimple mais
+que LTDA (34,7\% contra 21,3\%), e, entre os segmentos com mais de 100
+clientes, a taxa vai de 19\% a 44\%. A
+presença no iFood ou no Google Maps e os protestos quase não informam.
+
+\subsubsection{Análise Bivariada}
+A correlação de Spearman mostra que o número de credores e o de
+negativações medem quase a mesma coisa ($\rho = 0{,}90$). Entre as
+categóricas, o V de Cramér indica que os três níveis do CNAE são
+redundantes entre si (0,89 a 0,94), enquanto o segmento da Praso não é um
+recorte do CNAE ($V = 0{,}58$) e se associa mais ao alvo.
+
+\subsubsection{Análise Multivariada}
+Os sinais interagem. Ter dois ou mais credores anula a proteção da idade:
+uma empresa com mais de 14 anos nessa situação inadimple 41,7\%, contra
+5,6\% sem credores (Fig.~\ref{fig:interacao}). O sócio negativado quase não
+muda o risco de empresas com menos de um ano, que já é alto, mas dobra a
+taxa entre 1 e 14 anos. Combinando só duas variáveis, a taxa vai de 3,8\% a
+85,7\%. Algumas diferenças diretas também enganam: ajustadas pela idade, as
+fontes de aquisição 2 e 5 ficam igualmente arriscadas (cerca de 41\%). Essas
+interações motivaram o uso de modelos de árvore.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\linewidth]{eda_interacao_idade_credores.png}
+  \caption{Taxa de inadimplência por idade do CNPJ e número de credores na
+  Serasa.}
+  \label{fig:interacao}
+\end{figure}
+
+\subsection{Pré-processamento dos dados}
+
+A limpeza compartilhada entre os dois modelos só faz o que não perde
+informação: converte tipos e datas, ordena os pedidos e transforma as faixas
+em categóricas ordenadas pelo limite inferior. Nenhum registro é removido.
+
+\subsubsection{Tratamento de Valores Faltantes}
+Em vez de imputar, os nulos com significado viram variáveis. Os negativados
+sem credor listado recebem a flag \texttt{negativado\_sem\_credor}, e a
+ausência nas plataformas vira ``sem contagem''. Nos dois pedidos com valor
+ou atraso nulo, o nulo é ignorado só na estatística da coluna que falta.
+
+\subsubsection{Tratamento de Outliers}
+As contagens altas da Serasa foram mantidas: são plausíveis, e os modelos de
+árvore usam só a ordem dos valores, então a cauda longa não distorce o
+ajuste.
+
+\subsubsection{Detecção e Tratamento de Duplicadas}
+Não há linhas repetidas nem identificadores de pedido repetidos. O único
+caso que poderia indicar duplicação são pedidos do mesmo cliente na mesma
+data: 73 clientes têm mais de um pedido num mesmo dia, o que soma 74
+pedidos a mais. Em 42 deles, o valor e o atraso caem nas mesmas faixas do
+outro pedido do dia. Mantivemos todos como pedidos distintos, porque têm
+identificadores diferentes e, como valor e atraso vêm em faixas largas, é
+comum que dois pedidos diferentes caiam nas mesmas faixas.
+
+\subsubsection{Feature Scaling}
+Os modelos finais são de árvore e dispensam normalização. Na regressão
+logística, usada como comparação, as variáveis numéricas são padronizadas.
+
+\subsubsection{Encoding de Variáveis Categóricas}
+No modelo de aplicação, as faixas viram a posição da faixa (codificação
+ordinal). O enunciado sugere o ponto médio, mas, para modelos de árvore, as
+duas codificações preservam a mesma ordem e geram as mesmas divisões; no
+modelo comportamental, em que as faixas são agregadas por média, usamos o
+ponto médio. Nas categóricas,
+as categorias com menos de 30 clientes no treino formam um grupo só; para as
+árvores, cada categoria vira um código, e para a regressão logística, uma
+coluna \emph{one-hot}. Toda transformação que
+aprende dos dados fica dentro do \texttt{Pipeline} do scikit-learn e é
+ajustada só no treino.
+
+\subsubsection{Desbalanceamento das Classes}
+Com 31,3\% de inadimplentes, o desbalanceamento é moderado, e não
+reamostramos o treino (como no SMOTE) nem demos pesos diferentes às
+classes, por três motivos:
+\begin{itemize}
+  \item o ROC-AUC compara a ordem de pares inadimplente--adimplente e não
+  depende da proporção entre as classes;
+  \item a política usa o score como probabilidade de não pagar, e reamostrar
+  ou repesar o treino muda a proporção que o modelo vê e desloca as
+  probabilidades, o que estragaria a calibração;
+  \item a proporção é preservada em todas as etapas: a divisão treino/teste
+  e os folds são estratificados pelo alvo.
+\end{itemize}
+O desbalanceamento é tratado na escolha do corte, e não no treino: é ali que
+se decide quanto pesa errar com cada classe (Seção~\ref{sec:discussao}-A).
+
+\subsection{Divisão dos Dados}
+
+Sem datas, a divisão não pode ser temporal. Usamos uma divisão aleatória de
+80/20, estratificada pelo alvo e pela presença de pedidos (semente 42):
+2.400 clientes no treino e 600 no teste, ambos com 31,3\% de inadimplência e
+22\% com pedidos. A estratificação pela presença de pedidos garante que os
+dois modelos sejam comparados nos mesmos clientes.
+
+No treino, todas as
+escolhas usam validação cruzada estratificada com 5 folds e 5 repetições.
+Como os folds repetidos reaproveitam clientes, as comparações pareadas usam
+o erro padrão corrigido de Nadeau e Bengio~\cite{nadeau2003}, que leva em
+conta a sobreposição entre os conjuntos de treino. Em todo o trabalho, um
+modelo mais complexo só substitui um mais simples se ganhar mais de um erro
+padrão corrigido. No modelo de aplicação, o teste é usado uma única vez, na
+avaliação final. No comportamental, versões intermediárias também foram
+avaliadas no teste, mas as mudanças entre elas vieram do escopo do modelo,
+do significado das variáveis e da regra da calibração
+(Seção~\ref{sec:modelagem}-D), e o algoritmo foi escolhido só na validação
+cruzada.
+
+\subsection{Feature Engineering}
+
+\subsubsection{Modelo de aplicação}
+A partir do cadastro, criamos 23 variáveis calculadas linha a linha, sem
+olhar o alvo: por exemplo, a posição da faixa de idade, o número de
+credores, flags por tipo de credor e a região do município. Para escolher
+as finais, fizemos uma ablação no treino com a Random Forest base
+(Seção~\ref{sec:modelagem}-B). Cada item é retirado e o ganho de AUC é medido nos mesmos folds; o
+item fica se o ganho passar de um erro padrão corrigido. A
+Fig.~\ref{fig:ablacao} mostra o resultado por bloco, partindo da idade
+sozinha (AUC 0,631). Nessa ordem, a Serasa acrescenta 0,100 e o tipo de
+negócio, 0,032; o bloco da empresa (capital social e natureza jurídica)
+quase nada acrescenta logo após a idade, mas acrescenta 0,009 quando
+retirado do modelo final, e por isso fica. Plataformas, negativações
+(redundantes com os credores), tipo de credor e divisão do CNAE saíram sem
+perda. Os protestos também saíram: sem eles, o AUC subia 0,001 (1,0 erro
+padrão), o que pela regra conta como atrapalhar. O modelo final tem 10 variáveis: idade do CNPJ, capital social,
+natureza jurídica, número de credores, sócio negativado, negativado sem
+credor, fonte de aquisição, segmento, classe do CNAE e região, com AUC de
+0,772, contra 0,765 com as 23.
+
+Como a base não informa a data da consulta à Serasa, medimos também a
+dependência desse bloco. Sem a Serasa, o AUC cai para 0,699, ainda bem
+acima da idade sozinha, e nos clientes sem nenhum registro na Serasa o
+modelo ordena quase tão bem quanto no total (0,767 contra 0,771).
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\linewidth]{kan5_ablacao.png}
+  \caption{Ablação das variáveis do modelo de aplicação: AUC na validação
+  cruzada ao acrescentar cada bloco.}
+  \label{fig:ablacao}
+\end{figure}
+
+\subsubsection{Modelo comportamental}
+Para cada cliente com pedidos, agregamos 16 variáveis sobre valor (mínimo,
+média, mediana e máximo), atraso (média, mediana, máximo, proporção de
+pedidos com atraso e com mais de 2 dias, atraso do último pedido e
+tendência) e ritmo de compra (dias com pedido e intervalo médio entre
+pedidos). As faixas viram o ponto médio. O número de pedidos não entra,
+porque quase todos os clientes têm 3, e não há recência absoluta, porque
+sem data de referência ela mediria a época, e não o comportamento.
+
+O alvo indica se o cliente pagou a sua última compra, e essa compra não
+está na tabela de pedidos: todos os pedidos da tabela, inclusive o mais
+recente de cada inadimplente, têm o atraso preenchido, ou seja, foram pagos.
+Dos 110 inadimplentes do treino com pedidos, 52 pagaram o pedido mais
+recente com até 2 dias de atraso. Os pedidos disponíveis formam, portanto, o
+histórico anterior à compra que define o alvo, e todos entram no modelo,
+inclusive o mais recente, sem vazamento.
+
+O sinal está no atraso (Fig.~\ref{fig:atraso}): quem atrasou mais de 2 dias
+inadimple mais, em qualquer posição do histórico, e a diferença é maior no
+pedido mais recente.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\linewidth]{kan7_atraso_por_posicao.png}
+  \caption{Taxa de inadimplência no treino com atraso de até 2 dias ou acima
+  disso, por posição do pedido no histórico.}
+  \label{fig:atraso}
+\end{figure}
+
+% =====================================================================
+\section{Modelagem}\label{sec:modelagem}
+% =====================================================================
+
+Como o risco vem da combinação das variáveis e de degraus na idade
+(Seção~\ref{sec:eda}-A), o modelo de aplicação usa principalmente modelos de
+árvore, que encontram essas interações sozinhos. Para cada modelo, uma busca
+aleatória sorteia configurações de um espaço de hiperparâmetros e mede cada
+uma nos 25 folds. Os espaços favorecem modelos regularizados, porque com
+2.400 clientes árvores profundas e folhas pequenas decoram o treino. Como
+escolher a melhor entre muitas configurações tende a premiar a sorte, a
+escolha foi conferida separando as repetições: escolhendo só pelas
+repetições 1 e 2, a configuração vencedora de cada modelo é a mesma, e o
+ganho se mantém nas repetições 3 a 5. A Tabela~\ref{tab:decisoes} resume as
+principais decisões do trabalho, a alternativa considerada em cada uma e a
+evidência que decidiu.
+
+\begin{table*}[t]
+  \caption{Principais decisões, alternativa considerada e evidência. Salvo
+  indicação, a evidência vem da validação cruzada 5$\times$5 no treino, com a
+  regra de um erro padrão.}
+  \label{tab:decisoes}
+  \centering
+  \footnotesize
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{p{2.9cm}p{3.6cm}p{4.0cm}p{5.6cm}}
+    \toprule
+    Etapa & Escolha & Alternativa considerada & Evidência \\
+    \midrule
+    Faixas (aplicação) & posição ordinal & ponto médio & mesma ordem, mesmas divisões nas árvores \\
+    Categorias raras & agrupar as com menos de 30 clientes & \emph{target encoding} da classe do CNAE & não superou o agrupamento \\
+    Variáveis do cadastro & 10 variáveis, pela ablação & as 23 criadas & AUC de 0,772 contra 0,765 \\
+    Regressão logística & sem interações & idade $\times$ sócio e idade $\times$ credores & não acrescentaram \\
+    Algoritmo de aplicação & XGBoost (busca), calibrado & Random Forest base & +0,004, acima de 1 erro padrão, em 19 de 25 folds \\
+    Histórico de pedidos & todos os pedidos & sem o último pedido & todos os pedidos foram pagos: a compra do alvo é posterior \\
+    População do comportamental & só os recorrentes & todos, com pedidos nulos & +0,020 de AUC, mas risco subestimado (17\% previsto, 21\% observado) \\
+    Variáveis de pedidos & atraso e intervalo entre pedidos & valor e dias com pedido & valor: +0,002; dias com pedido: sem ganho \\
+    Algoritmo comportamental & Random Forest base & busca, XGBoost, LightGBM e logística & os melhores ficam dentro de 1 erro padrão; fica o mais simples \\
+    Calibração do comportamental & sem calibração & sigmoide & Brier de 0,1407 para 0,1405, abaixo do mínimo de 1\% \\
+    \bottomrule
+  \end{tabular}
+\end{table*}
+
+\subsection{Linhas de Base: Árvore de Decisão e Regressão Logística}
+
+\subsubsection{Conceitos Básicos}
+A árvore de decisão divide os clientes recursivamente pela variável e pelo
+corte que mais separam o alvo. A regressão logística modela o log da razão
+de chances como uma combinação linear das variáveis.
+
+\subsubsection{Justificativa}
+São modelos interpretáveis, que servem de referência. A logística é a
+alternativa usual em crédito~\cite{thomas2017}, e seus coeficientes repetem
+a análise exploratória: idade, credores e sócio negativado pesam mais.
+
+\subsubsection{Espaço de Busca}
+A árvore usa parâmetros fixos. Na logística, com regularização L2, a força
+$C$ é escolhida numa grade de 0,01 a 3, em que o AUC varia só de 0,758 a
+0,762.
+
+\subsubsection{Hiperparâmetros Selecionados}
+Árvore com profundidade máxima 4 e pelo menos 30 clientes por folha;
+logística com $C = 0{,}03$.
+
+\subsection{Random Forest}
+
+\subsubsection{Conceitos Básicos}
+A Random Forest~\cite{breiman2001} treina muitas árvores em amostras
+\emph{bootstrap} dos clientes, sorteando um subconjunto de variáveis em cada
+divisão, e faz a média das previsões.
+
+\subsubsection{Justificativa}
+É um \emph{ensemble} estável e pouco sensível aos hiperparâmetros, por isso
+foi usada na ablação, com 300 árvores e pelo menos 20 clientes por folha.
+Chamamos essa configuração de Random Forest \emph{base}.
+
+\subsubsection{Espaço de Busca}
+Número mínimo de clientes por folha, número de variáveis por divisão e
+profundidade máxima (20 configurações).
+
+\subsubsection{Hiperparâmetros Selecionados}
+As melhores configurações usam folhas de 5 a 10 clientes com profundidade
+limitada (6 ou 10).
+
+\subsection{Gradient Boosting: XGBoost e LightGBM}
+
+\subsubsection{Conceitos Básicos}
+O \emph{gradient boosting} ajusta árvores em sequência, cada uma corrigindo
+o erro das anteriores na direção do gradiente da perda. O
+XGBoost~\cite{chen2016} acrescenta regularização explícita; o
+LightGBM~\cite{ke2017} cresce as árvores por folha.
+
+\subsubsection{Justificativa}
+É a família com melhor desempenho típico em dados
+tabulares~\cite{grinsztajn2022}, e a regularização controla o
+\emph{overfitting} numa base pequena.
+
+\subsubsection{Espaço de Busca}
+Número de árvores, taxa de aprendizado, profundidade (ou número de folhas
+no LightGBM), peso ou número mínimo de clientes por folha, subamostragem de
+clientes e de variáveis e regularização L2, com 40 configurações por modelo.
+
+\subsubsection{Hiperparâmetros Selecionados}
+O modelo final é o XGBoost com 500 árvores, profundidade 5, taxa de
+aprendizado 0,01, 80\% dos clientes e 60\% das variáveis por árvore e
+regularização L2 = 10. Ele é seguido de calibração sigmoide~\cite{platt1999},
+ajustada por validação cruzada, para que o score possa ser lido como
+probabilidade de inadimplência.
+
+\subsection{Modelo Comportamental}
+
+O modelo comportamental é treinado e avaliado só nos 664 clientes com
+histórico de pedidos (531 no treino, com 110 inadimplentes, e 133 no teste,
+com 28), com o mesmo split e os mesmos folds do modelo de aplicação, para
+que a comparação seja pareada. Quem não tem pedidos continua com o modelo de
+aplicação.
+
+O enunciado define o cliente ativo como quem comprou nos últimos 30 dias,
+mas sem data de referência esse corte não pode ser aplicado: a partir da
+data mais recente da base, sobraria um único cliente. Tratamos como
+recorrente quem tem histórico de pedidos disponível.
+
+Treinar com todos os clientes, com as variáveis de pedidos nulas para quem
+não tem histórico, daria AUC um pouco maior nas árvores (0,020 na Random
+Forest base), mas misturaria duas populações com taxas diferentes (34\% e 21\%)
+e subestimaria o risco dos clientes com pedidos (17\% previsto contra 21\%
+observado). Como o modelo só vai pontuar recorrentes, ele é treinado só
+neles.
+
+As variáveis são as 10 do modelo de aplicação, 6 de atraso (média, mediana,
+máximo, proporção de pedidos com atraso e com mais de 2 dias, e tendência) e
+o intervalo médio entre pedidos. Os blocos de pedidos entraram um de cada
+vez, com a mesma regra de um erro padrão. O atraso eleva o AUC de 0,691
+para 0,754; o intervalo acrescenta 0,012, no limite da regra; o valor e o
+número de dias com pedido não acrescentam.
+
+Os candidatos foram a regressão logística, com a mesma grade de $C$, e a
+Random Forest, o XGBoost e o LightGBM, com busca aleatória nos mesmos
+espaços do modelo de aplicação (20 configurações cada). Pela regra, fica o
+candidato mais simples que o melhor não supera por mais de um erro padrão:
+a Random Forest base (300 árvores, pelo menos 20 clientes por folha e raiz
+quadrada do número de variáveis por divisão). Treinada só nos clientes com
+pedidos, ela já sai calibrada (score médio de 20,7\% para 20,7\%
+observados), e a calibração sigmoide reduz o erro de Brier em menos de 1\%
+(de 0,1407 para 0,1405), abaixo do mínimo exigido, por isso não é usada.
+
+% =====================================================================
+\section{Análise e Comparação de Resultados}\label{sec:resultados}
+% =====================================================================
+
+Na validação cruzada, os modelos são comparados nos mesmos folds, com o erro
+padrão corrigido; no teste, os intervalos de confiança de 95\% vêm de
+\emph{bootstrap}. Precisão, recall e F1 dependem de um corte. Para comparar
+os modelos, usamos em cada um o corte que maximiza o F1 nos seus scores
+\emph{fora da amostra} do treino, isto é, scores de cada cliente dados por
+modelos que não o viram no ajuste. Esse corte serve só para a comparação e
+não é uma recomendação de política (Seção~\ref{sec:discussao}).
+
+\subsection{Modelo de Aplicação}
+
+A Tabela~\ref{tab:aplicacao} resume a comparação. A árvore de decisão
+(0,723) e a logística (0,762) ficam abaixo da Random Forest base. Os
+três modelos de árvore com busca chegam ao mesmo teto, entre 0,773 e 0,777,
+o que indica que o limite está nos dados, e não no algoritmo. O XGBoost é o
+único que supera a Random Forest base por mais de um erro padrão corrigido: o
+ganho é pequeno (+0,004), mas consistente, já que ele vence em 19 dos 25
+folds.
+
+\begin{table}[htbp]
+  \caption{Modelo de aplicação: AUC na validação cruzada 5$\times$5}
+  \label{tab:aplicacao}
+  \centering
+  \begin{tabular}{lcc}
+    \toprule
+    Modelo & AUC val. & treino $-$ val. \\
+    \midrule
+    Só idade (Random Forest base) & 0,631 & 0,024 \\
+    Árvore de decisão        & 0,723 & 0,025 \\
+    Regressão logística      & 0,762 & 0,011 \\
+    Random Forest base       & 0,772 & 0,056 \\
+    Random Forest (busca)    & 0,773 & 0,058 \\
+    LightGBM (busca)         & 0,776 & 0,077 \\
+    \textbf{XGBoost (busca), final} & \textbf{0,777} & \textbf{0,070} \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+No teste, usado uma única vez, o modelo final obteve AUC de 0,798 (IC de
+95\%: 0,757 a 0,835), contra 0,659 da idade sozinha e 0,746 da árvore de
+decisão (Fig.~\ref{fig:roc}). Entre o XGBoost, a Random Forest base e a
+logística, o teste não separa: as diferenças são de até 0,006, com
+intervalos que cruzam o zero.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\linewidth]{kan6_roc_teste.png}
+  \caption{Modelo de aplicação: curvas ROC no conjunto de teste.}
+  \label{fig:roc}
+\end{figure}
+
+O score calibrado acompanha a taxa observada: a média é de 31,5\% no treino
+(fora da amostra) e 30,7\% no teste, para 31,3\% observados, e por decil de
+score a taxa vai de 5,0\% a 70,4\%. Nos clientes com histórico de pedidos,
+porém, o score superestima o risco (28,3\% contra 20,7\% observados),
+porque o modelo de aplicação não sabe quem tem histórico, e esses clientes
+inadimplem menos.
+
+No corte de comparação (0,307), o modelo de aplicação recusa 133 dos 188
+inadimplentes do teste (71\%) e, por engano, 100 dos 412 adimplentes (24\%;
+Tabela~\ref{tab:confusao}). Entre os aprovados, a inadimplência cai de
+31,3\% para 15,0\%.
+
+\subsection{Modelo Comportamental}
+
+Nos clientes com pedidos, o modelo comportamental eleva o AUC de validação
+de 0,691, o do modelo de aplicação nos mesmos clientes e folds, para 0,766
+(+0,075, 2,0 erros padrão; Fig.~\ref{fig:comportamental} e
+Tabela~\ref{tab:comportamental}). Os modelos de árvore empatam entre si
+(0,766 a 0,772), e a logística fica em 0,748. No corte de comparação, nos
+scores fora da amostra do treino, o modelo comportamental tem precisão de
+0,442, recall de 0,555 e F1 de 0,492, contra 0,326, 0,682 e 0,441 do modelo
+de aplicação, e aprova 74\% dos recorrentes, contra 57\%.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\linewidth]{kan8_comparacao.png}
+  \caption{Modelo comportamental: AUC de validação nos clientes com pedidos,
+  com $\pm$1 erro padrão. Em destaque, o modelo escolhido; em cinza, o
+  modelo de aplicação nos mesmos clientes.}
+  \label{fig:comportamental}
+\end{figure}
+
+No teste, o AUC é 0,740 (IC de 95\%: 0,638 a 0,835), contra 0,670 do modelo
+de aplicação nos mesmos 133 clientes. A diferença, de +0,070, vai na mesma
+direção da validação, mas o intervalo dela ($-$0,060 a +0,203) cruza o
+zero: com só 28 inadimplentes, o teste sozinho não confirma o ganho. A
+logística foi melhor no teste em todas as métricas (AUC de 0,789 e F1 de
+0,543), mas os intervalos de AUC se sobrepõem quase inteiros, e escolher o
+algoritmo pelo teste faria dele parte da seleção, e não mais uma avaliação
+independente. O score acompanha a taxa observada
+(22,0\% previsto para 21,1\% no teste) e, por decil, a inadimplência vai de
+0\% a 60,4\% no treino. A Random Forest base responde em cerca de 95~ms por
+cliente, e a logística e os \emph{boostings}, em 8 a 23~ms, o que torna
+viável a decisão na hora em qualquer um deles.
+
+A matriz de confusão (Tabela~\ref{tab:confusao}) mostra de onde vem o ganho
+do modelo comportamental. Nos 133 recorrentes, os dois modelos recusam
+quase os mesmos inadimplentes (16 e 17 de 28), mas o comportamental recusa
+26 dos 105 adimplentes, contra 37 do modelo de aplicação. Ele aprova 11 bons
+clientes a mais ao custo de um inadimplente, e a inadimplência entre os
+aprovados fica em 13,2\%, contra 13,9\%.
+
+\begin{table}[htbp]
+  \caption{Matriz de confusão no teste, no corte de comparação de cada
+  modelo. Linhas: classe real; colunas: decisão do modelo.}
+  \label{tab:confusao}
+  \centering
+  \begin{tabular}{llcc}
+    \toprule
+    Modelo (clientes) & Classe real & Recusado & Aprovado \\
+    \midrule
+    Aplicação (600)      & inadimplente & 133 & 55 \\
+                         & adimplente   & 100 & 312 \\
+    \midrule
+    Aplicação (133)      & inadimplente & 17 & 11 \\
+                         & adimplente   & 37 & 68 \\
+    \midrule
+    Comportamental (133) & inadimplente & 16 & 12 \\
+                         & adimplente   & 26 & 79 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{table}[htbp]
+  \caption{Modelo comportamental nos 133 recorrentes do teste. AUC val.:
+  validação cruzada 5$\times$5 nos recorrentes do treino. Precisão, recall
+  e F1 no corte de comparação. Tempo de inferência por cliente.}
+  \label{tab:comportamental}
+  \centering
+  \setlength{\tabcolsep}{3pt}
+  \begin{tabular}{lcccccc}
+    \toprule
+    Modelo & \shortstack{AUC\\val.} & \shortstack{AUC\\teste} & Prec. & Rec. & F1 & ms \\
+    \midrule
+    Modelo de aplicação   & 0,691 & 0,670 & 0,315 & 0,607 & 0,415 & -- \\
+    Regressão logística   & 0,748 & 0,789 & 0,415 & 0,786 & 0,543 & 10 \\
+    \textbf{Random Forest base, final} & \textbf{0,766} & \textbf{0,740} & \textbf{0,381} & \textbf{0,571} & \textbf{0,457} & \textbf{95} \\
+    Random Forest (busca) & 0,766 & 0,740 & 0,381 & 0,571 & 0,457 & 73 \\
+    XGBoost (busca)       & 0,768 & 0,738 & 0,333 & 0,750 & 0,462 & 23 \\
+    LightGBM (busca)      & 0,772 & 0,735 & 0,345 & 0,679 & 0,458 & 8 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Explicabilidade}
+
+Para auditar os modelos e explicar as recusas, calculamos o
+SHAP~\cite{lundberg2017} dos dois modelos finais no teste. As variáveis
+foram somadas em grupos (Serasa, tempo de empresa, porte declarado, perfil
+do negócio, origem do cliente, região, pagamentos à Praso e ritmo de
+compra). Isso é necessário porque variáveis correlacionadas dividem o
+crédito entre si e, uma a uma, pareceriam pequenas. No modelo de aplicação,
+o SHAP é calculado antes da calibração, que é crescente e não muda o
+sentido das contribuições.
+
+No modelo de aplicação, a Serasa (33\%) e o tempo de empresa (21\%)
+respondem por mais da metade do que o modelo usa, na mesma ordem da análise
+exploratória. No comportamental, o atraso domina (54\%), seguido do ritmo de
+compra (16\%). Os efeitos seguem a direção da Seção~\ref{sec:eda}. O SHAP da
+idade cai em todas as faixas, de +0,62 log-odds (menos de 8 meses) a
+$-$0,76 (mais de 11 anos). O dos credores vai de $-$0,15 sem credor a +1,16
+com dois ou mais. O grupo de atraso vai de $-$7 pontos percentuais, com
+atrasos de até 2 dias, a +22 pontos acima de 10 dias. A exceção é o ritmo
+de compra: intervalos curtos entre pedidos aumentam o risco, o que pode ser
+efeito de época. Por isso, ele não é usado para explicar decisões ao
+cliente.
+
+Para comunicar a recusa, cada grupo recebe um tipo:
+\begin{itemize}
+  \item \textbf{acionável} (Serasa e pagamentos à Praso): o cliente recebe
+  o motivo e o que fazer;
+  \item \textbf{muda com o tempo} (idade do CNPJ);
+  \item \textbf{explicável sem recomendação} (porte declarado): o motivo
+  aparece, mas sem sugestão de mudança, para não incentivar a manipulação
+  do cadastro;
+  \item \textbf{interno} (perfil do negócio, origem do cliente, região e
+  ritmo de compra): pesa no score, mas nunca vira motivo.
+\end{itemize}
+
+No corte de exemplo da Seção~\ref{sec:discussao}-A (0,285), todo recusado
+recebe ao menos um motivo comunicável. Porém, em 25\% das recusas do modelo
+de aplicação, o grupo que mais pesou é interno, principalmente a origem do
+cliente (17\%). Nesses casos, a mensagem é verdadeira, mas incompleta, e a
+revisão humana fica disponível, como prevê o art.~20 da LGPD para decisões
+automatizadas. No comportamental, o atraso é o grupo principal em 93\% das
+recusas.
+
+Recalculando o score com as pendências acionáveis resolvidas, 47\% dos
+recusados pelo modelo de aplicação passariam do corte com a Serasa
+regularizada. No comportamental, 86\% dos recusados passariam sem atrasos
+acima de 2 dias. Isso mostra que a recomendação é coerente com o modelo,
+mas não promete aprovação: o modelo aprendeu com clientes que nunca tiveram
+pendência, e não com os que regularizaram. Por fim, trocar só a região muda
+a decisão de 7,9\% dos clientes sem pedidos do teste, e retirá-la custaria
+apenas 0,001 de AUC. Mantivemos a variável, mas usá-la como critério de
+recusa é uma decisão que cabe à Praso.
+
+% =====================================================================
+\section{Conclusão e Discussão}\label{sec:discussao}
+% =====================================================================
+
+\subsection{Política de Crédito}
+
+O enunciado pede uma discussão escrita, e não uma política com números:
+como construir a política, o que considerar além do risco e como incluir o
+componente comportamental. Respondemos às três perguntas a seguir. Os
+números citados são evidências dos modelos e da análise exploratória, e não
+regras da política. Como os dois scores são probabilidades, eles podem ser
+lidos como a chance de o cliente não pagar, e não só como uma ordem, o que
+permite combiná-los com o valor em jogo em cada pedido.
+
+\subsubsection{Como construir a política}
+\paragraph{Qual score usar em cada momento}
+No cadastro, a decisão usa o modelo de aplicação, que funciona mesmo para
+quem não tem registro na Serasa. Nas primeiras compras, o histórico ainda
+diz pouco, e o cliente começa com limite conservador. Quando o cliente
+acumula histórico, o score comportamental substitui o de aplicação: ele
+ordena melhor esses clientes e corrige o risco que o modelo de aplicação
+exagera para quem já provou que paga. Como o comportamental muda com cada
+pedido, ele deve ser recalculado continuamente, o que permite reduzir limite
+ou prazo de quem começa a atrasar antes do calote.
+
+\paragraph{Como escolher o corte}
+Como diz o enunciado, a partir de qual score conceder crédito é uma escolha
+estratégica, que leva em conta metas de lucro e de aquisição de clientes.
+Não existe corte estatisticamente certo. Aprovar quem não paga custa a
+mercadoria entregue; negar quem pagaria custa a margem da venda e, muitas
+vezes, o próprio cliente. O corte deve ser escolhido com a área financeira,
+estimando esses dois custos e calculando, nos scores fora da amostra do
+treino, o resultado esperado de cada corte possível, com conferência no
+teste e revisão periódica. O corte de F1 usado na
+Seção~\ref{sec:resultados} não considera esses custos e não deve ser usado
+como regra da política.
+
+\paragraph{Um exemplo: o corte de Youden}
+Para ilustrar, o notebook de explicabilidade usa um corte único de 0,285
+para os dois modelos, escolhido pelo índice de Youden, que maximiza a
+diferença entre a fração de inadimplentes recusados e a de adimplentes
+recusados nos scores fora da amostra do treino. Ele não é a política
+proposta, mas um exemplo do que uma escolha de corte implica. Ao dar o mesmo
+peso às duas frações, o Youden supõe que aprovar um inadimplente custa cerca
+de 2,2 vezes o que se perde ao recusar um bom pagador, a razão entre
+adimplentes e inadimplentes na base (68,7\% para 31,3\%).
+
+Esse é o perfil de uma empresa em fase de crescimento, que dá valor ao
+relacionamento futuro com cada bom cliente, e não só à margem de um pedido.
+Se recusar um bom pagador custasse apenas a margem de uma venda, em geral
+pequena na distribuição, o calote, que leva a mercadoria inteira, custaria
+muitas vezes mais, e o corte seria bem mais rígido. Aplicado aos 600
+clientes do teste, cada um avaliado pelo seu modelo (o de aplicação para os
+467 sem pedidos e o comportamental para os 133 recorrentes), esse corte
+aprovaria 59\% deles, e 13,8\% dos aprovados não pagaram. A recusa seria
+de 44\% entre os clientes sem pedidos e de 32\% entre os recorrentes.
+Aprovando todos, sem modelo, a inadimplência seria a da base,
+31,3\%: a empresa deixa de vender para cerca de 4 em cada 10 clientes, mas
+a inadimplência de quem ela aprova cai para menos da metade. Uma empresa
+focada em proteger o caixa escolheria um corte mais baixo, recusando mais, e uma focada em aquisição, um corte mais alto.
+
+Em vez de aprovar ou negar, a política pode usar faixas de risco: aprovar
+com limite normal no risco baixo; com limite menor, prazo mais curto ou
+pedido inicial menor no intermediário; com pagamento antecipado, garantia
+ou análise manual no alto; e negar só no risco muito alto. As faixas
+aproveitam o fato de o score separar bem os extremos (de 5\% a 70\% de
+inadimplência entre o primeiro e o último decil no modelo de aplicação) e
+reduzem o custo de errar perto do corte, onde o modelo é menos confiável.
+
+\paragraph{O trade-off entre prejuízo e aquisição}
+Um corte mais rígido reduz a inadimplência, mas perde vendas e bons
+clientes; um mais frouxo faz o contrário. O ponto certo depende do momento
+da empresa: em crescimento, aceitar mais risco compensado por limites
+menores; em proteção de caixa, cortes mais rígidos. Um modelo melhor não
+elimina a troca, mas melhora as duas pontas: com o comportamental, a Praso
+pode aprovar mais recorrentes para o mesmo nível de inadimplência.
+
+\subsubsection{O que considerar além do risco}
+A perda esperada de um pedido é a chance de não pagar multiplicada pelo
+valor exposto, descontado o que se recupera. Por isso, o limite de crédito
+é a ferramenta mais flexível da política: ele começa baixo e cresce com o
+tempo de relação e com o pagamento em dia. Nos dados, quem faz pedidos
+menores inadimple mais (24\% até R\$~250, contra 9\% acima de
+R\$~1.000), o que favorece limitar o valor em vez de negar o cliente.
+Margem do produto, valor do cliente ao longo do tempo e custo de aquisição
+também entram na conta. Por fim, a política deve acompanhar a concentração
+da carteira por fonte de aquisição e segmento, que têm riscos muito
+diferentes, para que a mudança de um canal não aumente o risco sem ser
+notada, e a época: a inadimplência varia muito entre safras de clientes
+(2,2\% em 2022, de 15\% a 25\% em 2023), o que pede revisão periódica dos
+cortes e dos limites.
+
+\subsubsection{Como incluir o componente comportamental}
+O histórico de pagamento é a informação que mais separa os recorrentes e
+que só a Praso tem. O sinal está no atraso: quem nunca atrasou inadimple
+7,1\%, e quem atrasou 5 dias ou mais em algum pedido, de 33\% a 50\%.
+Atrasos de 1 a 2 dias são comuns e podem ser logística, mas atrasos maiores
+e uma tendência de piora devem reduzir limite e prazo. O histórico não
+entra no modelo de aplicação: ter pedidos nunca é usado para julgar quem
+acabou de chegar.
+
+\subsection{Limitações}
+
+As principais limitações vêm dos dados. A base não tem datas de cadastro,
+da compra que define o alvo nem da consulta à Serasa. Por isso, a validação
+teve de ser aleatória, e não temporal, e a dependência do modelo em relação
+à Serasa foi medida à parte (Seção~\ref{sec:eda}-D). Em produção, o modelo prevê o futuro, e o desempenho pode ser menor que o
+medido. O histórico tem no máximo os 3 pedidos mais recentes de cada
+cliente, o que impede contar os pedidos e aplicar a definição de cliente
+ativo do enunciado. Os pedidos se concentram em 2023, e o comportamento de
+outra época pode ser diferente.
+
+Do lado dos modelos, só 28 inadimplentes do teste têm pedidos, o que deixa a
+avaliação do modelo comportamental com intervalos largos, e a escolha entre
+a logística e as árvores nesse modelo é decidida por margens pequenas. Os
+dois modelos foram treinados só com clientes que receberam crédito: os
+negados no passado não aparecem na base, e usar o modelo para negar crédito
+torna os próximos dados ainda mais selecionados~\cite{crook2004}. Por fim,
+os modelos estimam a chance de não pagar, mas não quanto se perde.
+
+\subsection{Trabalhos Futuros}
+
+O que mais pode melhorar os modelos são dados: datas de cadastro, de
+consulta à Serasa e de observação do alvo, que permitiriam uma validação
+temporal; o histórico completo de pedidos, que permitiria medir frequência e
+aplicar o corte de cliente ativo; e o valor recuperado em cada
+inadimplência, que permitiria estimar a perda esperada. Antes de adotar a
+política, sugerimos um piloto numa parte dos clientes e o monitoramento da
+inadimplência por faixa de score, com uma pequena parcela de aprovações fora
+do modelo para continuar aprendendo sobre os clientes que ele negaria.
+
+\subsection{Conclusão}
+
+O risco de inadimplência dos clientes da Praso vem de três fontes: a
+maturidade da empresa, o histórico na Serasa e o tipo de negócio. Nenhuma
+variável resolve sozinha, mas a combinação delas leva o AUC de 0,631 (só a
+idade do CNPJ) para 0,777 na validação e 0,798 no teste. Com 2.400 clientes
+e 10 variáveis fortes, a escolha do algoritmo importa pouco: os modelos de
+árvore ordenam os clientes quase igual, e a regressão logística fica perto
+deles, como alternativa interpretável. Nos clientes recorrentes, o atraso
+nos pagamentos é o sinal que falta ao cadastro: o modelo comportamental
+eleva o AUC de 0,691 para 0,766 na validação e acerta o nível do risco,
+embora o teste seja pequeno demais para confirmar o ganho. Como os dois
+scores são probabilidades, eles sustentam uma política de crédito em faixas
+de risco, com limites que crescem com o bom comportamento. O próximo passo
+de maior impacto não é um algoritmo mais complexo, mas dados com datas e
+histórico completo.
+
+% =====================================================================
+% Referências. Confira os dados de [4] a [8] antes de entregar.
+% =====================================================================
+\begin{thebibliography}{00}
+\bibitem{nadeau2003} C. Nadeau and Y. Bengio, ``Inference for the
+generalization error,'' \emph{Machine Learning}, vol.~52, no.~3,
+pp.~239--281, 2003.
+\bibitem{chen2016} T. Chen and C. Guestrin, ``XGBoost: A scalable tree
+boosting system,'' in \emph{Proc. 22nd ACM SIGKDD}, 2016, pp.~785--794.
+\bibitem{breiman2001} L. Breiman, ``Random forests,'' \emph{Machine
+Learning}, vol.~45, no.~1, pp.~5--32, 2001.
+\bibitem{thomas2017} L. C. Thomas, J. Crook, and D. Edelman, \emph{Credit
+Scoring and Its Applications}, 2nd~ed. Philadelphia: SIAM, 2017.
+\bibitem{lessmann2015} S. Lessmann, B. Baesens, H.-V. Seow, and L. C.
+Thomas, ``Benchmarking state-of-the-art classification algorithms for
+credit scoring: An update of research,'' \emph{European Journal of
+Operational Research}, vol.~247, no.~1, pp.~124--136, 2015.
+\bibitem{grinsztajn2022} L. Grinsztajn, E. Oyallon, and G. Varoquaux, ``Why
+do tree-based models still outperform deep learning on typical tabular
+data?'' in \emph{Advances in Neural Information Processing Systems
+(Datasets and Benchmarks Track)}, 2022.
+\bibitem{ke2017} G. Ke \emph{et al.}, ``LightGBM: A highly efficient
+gradient boosting decision tree,'' in \emph{Advances in Neural Information
+Processing Systems}, 2017.
+\bibitem{platt1999} J. Platt, ``Probabilistic outputs for support vector
+machines and comparisons to regularized likelihood methods,'' in
+\emph{Advances in Large Margin Classifiers}, MIT Press, 1999.
+\bibitem{crook2004} J. Crook and J. Banasik, ``Does reject inference really
+improve the performance of application scoring models?'' \emph{Journal of
+Banking \& Finance}, vol.~28, no.~4, pp.~857--874, 2004.
+\bibitem{lundberg2017} S. M. Lundberg and S.-I. Lee, ``A unified approach
+to interpreting model predictions,'' in \emph{Advances in Neural
+Information Processing Systems}, 2017.
+\end{thebibliography}
+
+\end{document}
